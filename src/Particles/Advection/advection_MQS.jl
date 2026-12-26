@@ -1,5 +1,5 @@
 """
-    advection_MQS!(particles, method, V, dt; mapped=true, periodic_1=false, periodic_2=false, periodic_3=false)
+    advection_MQS!(particles, method, V, dt; mapped=true, scale=nothing, periodic_1=false, periodic_2=false, periodic_3=false)
 
 Advect particles using the modified quadratic spline (`MQS`) velocity
 interpolation scheme.
@@ -23,6 +23,11 @@ spacings: second-order accurate on any refined grid, but divergence-free only
 where neighboring cells are equally wide, and linear next to all boundaries. On
 uniform grids `mapped` has no effect.
 
+With `scale`, a function of the particle coordinates, `V` holds flux densities `J v` of a mapped grid and the
+particle velocity is the interpolant divided by `scale(p) = J(p)`. If `J v` is discretely divergence-free in index
+coordinates (the face fluxes of a mapped mesh), the volume of the mapped space is conserved, which the
+interpolation of `v` itself does not do where `J` varies (e.g. logical coordinates of a spherical shell).
+
 The public entry point reads the staggered velocity coordinates and spacing from
 `particles.xi_vel` and `particles.di.velocity`.
 
@@ -36,6 +41,7 @@ advection_MQS!(
     dt,
     ;
     mapped = true,
+    scale = nothing,
     periodic_1 = false,
     periodic_2 = false,
     periodic_3 = false,
@@ -47,6 +53,7 @@ advection_MQS!(
     dt,
     particles.di.velocity;
     mapped = mapped,
+    scale = scale,
     periodic_1 = periodic_1,
     periodic_2 = periodic_2,
     periodic_3 = periodic_3,
@@ -60,6 +67,7 @@ function advection_MQS!(
         dt,
         dxi;
         mapped = true,
+        scale = nothing,
         periodic_1 = false,
         periodic_2 = false,
         periodic_3 = false,
@@ -73,7 +81,8 @@ function advection_MQS!(
     local_limits = inner_limits(grid_vi)
     periodicity = periodic_1, periodic_2, periodic_3
     isrefined = any(d -> dxi[d][d] isa AbstractVector, 1:N)
-    interpolation_fn = isrefined && !mapped ? interp_velocity2particle_MQS : MQSVelocity(wall_sides(periodicity[1:N]))
+    interpolation_fn0 = isrefined && !mapped ? interp_velocity2particle_MQS : MQSVelocity(wall_sides(periodicity[1:N]))
+    interpolation_fn = scale === nothing ? interpolation_fn0 : ScaledVelocity(interpolation_fn0, scale)
     domain_limits = physical_domain_limits(particles)
 
     # recast integrator/timestep to the particle precision (see advection!)
@@ -157,4 +166,21 @@ end
         lerp(Fi, t)
     end
     return V
+end
+
+"""
+    ScaledVelocity(inner, scale)
+
+Velocity of a flux-density field: `inner` interpolates `V` (flux densities `J v`), the result is divided by
+`scale(p) = J` at the particle (see `advection_MQS!`).
+"""
+struct ScaledVelocity{F, G}
+    inner::F
+    scale::G
+end
+
+@inline function (f::ScaledVelocity)(p, grid_vi, local_limits, dxi, V, idx)
+    w = f.inner(p, grid_vi, local_limits, dxi, V, idx)
+    s = f.scale(p)
+    return map(x -> x / s, w)
 end
